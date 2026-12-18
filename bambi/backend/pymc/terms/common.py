@@ -5,11 +5,24 @@ from pytensor.tensor.random.op import RandomVariable
 
 from bambi.backend.pymc.coords import coords_for_coefficients
 from bambi.backend.pymc.terms.intercept import build_centered_intercept
-from bambi.backend.pymc.utils import get_distribution_from_prior
+from bambi.backend.pymc.utils import get_distribution_from_prior, loc_scale_transform
 from bambi.backend.pymc.types import Coords
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
 from bambi.families.types import ParamSpec
 from bambi.parameters import Marginal
+
+# LocScaleTransform expects location and scale as the last two inputs of the PyMC RV.
+# The following distributions support it.
+NONCENTERED_DISTRIBUTIONS = {
+    "Normal": pm.Normal,
+    "StudentT": pm.StudentT,
+    "Laplace": pm.Laplace,
+    "Cauchy": pm.Cauchy,
+    "Logistic": pm.Logistic,
+    "Gumbel": pm.Gumbel,
+    "Moyal": pm.Moyal,
+    "SkewStudentT": pm.SkewStudentT,
+}
 
 
 def flatten_data(data: pt.Variable, coords: Coords) -> pt.Variable:
@@ -36,6 +49,9 @@ def shape_prior_arg(
     value: np.ndarray | pt.Variable, shape: tuple[int, ...]
 ) -> np.ndarray | pt.Variable:
     if isinstance(value, pt.Variable):
+        if len(shape) != 1 and value.type.shape == (np.prod(shape),):
+            # As below: one value per coefficient, in the same coordinate order as the parameter.
+            value = value.reshape(shape)
         return pt.broadcast_to(value, shape)
     if value.size == 1:
         # A single numeric value applies to every coefficient, regardless of input rank.
@@ -53,6 +69,28 @@ def shape_prior_arg(
         value = value.reshape((*value.shape, *(1 for _ in shape[value.ndim :])))
 
     return np.broadcast_to(value, shape)
+
+
+def build_coefficient_rv(prior, label, kwargs, dims, noncentered, model: pm.Model) -> pt.Variable:
+    """Register coefficients, sampled as standardized offsets if they are noncentered."""
+    dist = get_distribution_from_prior(prior)
+
+    # With a fixed location and scale there is nothing to gain from the offsets.
+    if not noncentered or not any(isinstance(v, pt.TensorVariable) for v in kwargs.values()):
+        with model:
+            return dist(label, **kwargs, dims=dims)
+
+    if dist not in NONCENTERED_DISTRIBUTIONS.values():
+        raise NotImplementedError(
+            f"Non-centered parametrization is not supported for {prior.name} priors. "
+            f"Supported priors are {', '.join(NONCENTERED_DISTRIBUTIONS)}. "
+            "Set noncentered=False on the prior."
+        )
+
+    with model:
+        rv = dist(label, **kwargs, dims=dims, transform=loc_scale_transform)
+    model.__bambi_attrs__["offset_terms"].append(label)
+    return rv
 
 
 def build_coefficient(term, coords: Coords, model: pm.Model, offset=None) -> pt.Variable:
@@ -74,10 +112,12 @@ def build_coefficient(term, coords: Coords, model: pm.Model, offset=None) -> pt.
             value = shape_prior_arg(value, param_shape)
         kwargs[name] = value
 
-    with model:
-        if offset is not None:
+    if offset is not None:
+        with model:
             return build_centered_intercept(term, dist, kwargs, coords, offset)
-        return dist(term.label, **kwargs, dims=tuple(coords))
+
+    noncentered = bool(term.prior.noncentered)
+    return build_coefficient_rv(term.prior, term.label, kwargs, tuple(coords), noncentered, model)
 
 
 def build_common_term(

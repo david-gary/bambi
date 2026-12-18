@@ -7,13 +7,16 @@ from formulae import design_matrices
 
 from bambi.backend.pymc.coords import coords_from_common
 from bambi.backend.pymc.terms.common import (
+    build_coefficient_rv,
     build_common_term,
     flatten_data,
     flatten_param,
     shape_prior_arg,
 )
 from bambi.backend.pymc.terms.info import CommonTermInfo
+from bambi.backend.pymc.utils import loc_scale_transform
 from bambi.families.types import ParamSpec
+from bambi.parameters import Hyperparameter
 from bambi.priors import Prior
 from bambi.terms import CommonTerm
 
@@ -73,6 +76,53 @@ def test_shape_prior_arg_broadcasts_across_response_dimensions():
     expected = np.broadcast_to(scales[..., None], (2, 2, 3))
     np.testing.assert_array_equal(actual, expected)
     np.testing.assert_array_equal(scales, [[1.0, 2.0], [3.0, 4.0]])
+
+
+def test_shape_prior_arg_reshapes_flat_tensors():
+    """Tensors with one value per coefficient follow the order of the coefficient dimensions."""
+    flat = pt.as_tensor_variable(np.arange(6))
+
+    np.testing.assert_array_equal(shape_prior_arg(flat, (2, 3)).eval(), [[0, 1, 2], [3, 4, 5]])
+    np.testing.assert_array_equal(shape_prior_arg(flat[:1], ()).eval(), 0)
+    np.testing.assert_array_equal(shape_prior_arg(flat[:3], (2, 3)).eval(), [[0, 1, 2], [0, 1, 2]])
+
+
+@pytest.mark.parametrize(
+    ("noncentered", "random_scale", "expected"),
+    [(True, True, ["x"]), (True, False, []), (False, True, [])],
+)
+def test_noncentered_coefficients(noncentered, random_scale, expected):
+    """Coefficients are standardized if requested and if their scale is estimated."""
+    with pm.Model(coords={"x_dim": range(2)}) as model:
+        model.__bambi_attrs__ = {"offset_terms": []}
+        scale = pm.HalfNormal("scale") if random_scale else np.array(1.0)
+
+    kwargs = {"mu": np.array(0.0), "sigma": scale}
+    rv = build_coefficient_rv(Prior("Normal"), "x", kwargs, ("x_dim",), noncentered, model)
+
+    assert model.__bambi_attrs__["offset_terms"] == expected
+    assert (model.rvs_to_transforms[rv] is loc_scale_transform) is bool(expected)
+    assert tuple(rv.shape.eval()) == (2,)
+
+
+def test_noncentered_common_term_follows_its_prior():
+    """A common term is centered unless its own prior asks for standardized coefficients."""
+    design = design_matrices("0 + x", pd.DataFrame({"x": [1.0, 2.0]}))
+    models = []
+
+    for noncentered in (None, False, True):
+        with pm.Model(coords={"__obs__": range(2)}) as model:
+            model.__bambi_attrs__ = {"offset_terms": []}
+            pm.HalfNormal("scale")
+        prior = Prior(
+            "Normal", noncentered=noncentered, mu=0, sigma=Hyperparameter("scale", None, None)
+        )
+        term = CommonTerm(design.common.terms["x"], prior)
+        info = CommonTermInfo(term, coords_from_common(term))
+        build_common_term(info, ParamSpec(links=["identity"]), model)
+        models.append(model)
+
+    assert [model.__bambi_attrs__["offset_terms"] for model in models] == [[], [], ["x"]]
 
 
 def test_flatten_helpers_preserve_unlabeled_tensors():

@@ -4,7 +4,9 @@ from dataclasses import dataclass, field
 import textwrap
 
 from bambi.defaults import get_default_prior
+from bambi.families.builtin import Gaussian
 from bambi.priors import Block, Param, Prior
+from bambi.priors.r2d2 import BLOCK_PRIORS, R2D2, R2D2M2
 from bambi.terms import (
     CommonTerm,
     GroupSpecificTerm,
@@ -290,6 +292,12 @@ class Conditional(ABC):
             terms = {name: self.terms[name] for name in names}
             prior = priors[block]
 
+            if isinstance(prior, Prior) and prior.dist is None and prior.name in BLOCK_PRIORS:
+                prior = BLOCK_PRIORS[prior.name](noncentered=prior.noncentered, **prior.args)
+
+            if isinstance(prior, R2D2):
+                self._validate_r2d2(prior, terms)
+
             if isinstance(prior, Prior):
                 if any(isinstance(term, GroupSpecificTerm) for term in terms.values()):
                     raise ValueError("A joint coefficient prior only supports common terms.")
@@ -323,6 +331,29 @@ class Conditional(ABC):
             }
 
         self.blocks = blocks
+
+    def _validate_r2d2(self, prior, terms):
+        name = type(prior).__name__
+        family = self.spec.family
+        parent = family.likelihood.parent
+        if (
+            not isinstance(family, Gaussian)
+            or self.name != parent
+            or family.link[parent].name != "identity"
+            # Each competing risk has its own mean and residual scale.
+            or family.get_param_spec(parent).coefs_dim is not None
+        ):
+            raise ValueError(
+                f"The {name} prior is only available for the mean of a model with the 'gaussian' "
+                "family, the 'identity' link, and no competing risks."
+            )
+
+        if not isinstance(prior, R2D2M2) and any(
+            isinstance(term, GroupSpecificTerm) for term in terms.values()
+        ):
+            raise ValueError(
+                f"The {name} prior only supports common terms. Use R2D2M2 for group-specific terms."
+            )
 
     @property
     def named_blocks(self):
