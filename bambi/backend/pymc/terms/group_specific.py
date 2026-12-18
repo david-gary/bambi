@@ -4,7 +4,8 @@ import pytensor.tensor as pt
 
 from bambi.backend.pymc.coords import coords_for_coefficients
 from bambi.backend.pymc.data import predictor_data_name, shape_common_data
-from bambi.backend.pymc.terms.common import build_coefficient_rv, shape_prior_arg
+from bambi.backend.pymc.terms.coefs import build_coefficient_rv
+from bambi.backend.pymc.terms.common import shape_prior_arg
 from bambi.backend.pymc.terms.info import GroupSpecificTermInfo
 from bambi.backend.pymc.types import Dims
 from bambi.parameters import Marginal

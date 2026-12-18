@@ -467,6 +467,42 @@ def regularized_horseshoe(
     return beta
 
 
+def r2d2_scale(name, sigma, r2, start, stop, phi=None, dims=None):
+    """Define the scale of a term's coefficients under an R2D2 or R2D2M2 prior.
+
+    This is an internal helper that builds the scale of a term in a block with an `R2D2` or
+    `R2D2M2` prior, with one value per design column. It is not intended to be called directly
+    by users.
+
+    Parameters
+    ----------
+    name : str
+        Name of the scale as registered in the PyMC model.
+    sigma : pytensor.tensor.TensorVariable
+        Residual standard deviation.
+    r2 : pytensor.tensor.TensorVariable
+        Proportion of variance explained by the terms of the block.
+    start, stop : float
+        First and one past the last design column of the term in the block.
+    phi : pytensor.tensor.TensorVariable, optional
+        Allocation of the explained variance among the design columns of the block. `None` if
+        the block has a single design column.
+    dims : str or sequence of str, optional
+        Dimensions passed to PyMC. Default is `None`.
+
+    Returns
+    -------
+    pm.Deterministic
+        Deterministic PyMC variable with the scale of the term's coefficients.
+    """
+    variance = r2 / (1 - r2)
+    if phi is not None:
+        # `Prior` stores numbers as floating point arrays.
+        start, stop = int(start), int(stop)
+        variance = variance * (phi[start] if stop - start == 1 else phi[start:stop])
+    return pm.Deterministic(name, sigma * pt.sqrt(variance), dims=dims)
+
+
 MAPPING = {
     "AdjacentCategory": pm.Categorical,
     "ContinuationRatio": pm.Categorical,
@@ -480,6 +516,7 @@ MAPPING = {
     "LogLogistic": LogLogistic,
     "OrderedBeta": OrderedBeta,
     "OrderedStereotype": pm.Categorical,
+    "R2D2Scale": r2d2_scale,
     "RegularizedHorseshoe": regularized_horseshoe,
     "StoppingRatio": pm.Categorical,
     "ZeroOneInflatedBeta": ZeroOneInflatedBeta,

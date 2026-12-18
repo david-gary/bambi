@@ -1,8 +1,6 @@
 """Joint priors that allocate the explained variance among the terms of a block."""
 
 import numpy as np
-import pymc as pm
-import pytensor.tensor as pt
 
 from bambi.priors.prior import Prior
 from bambi.priors.selection import Param
@@ -102,9 +100,9 @@ class R2D2:
         start = 0
         for name, size in columns.items():
             scale = f"{name}_scale"
+            # The backend builds it with `r2d2_scale`.
             priors[scale] = Prior(
                 "R2D2Scale",
-                dist=r2d2_scale,
                 **shared,
                 start=start,
                 stop=start + size,
@@ -154,13 +152,3 @@ class R2D2M2(R2D2):
 
 
 BLOCK_PRIORS = {"R2D2": R2D2, "R2D2M2": R2D2M2}
-
-
-def r2d2_scale(name, sigma, r2, start, stop, phi=None, dims=None):
-    """Define the scale of a term's coefficients, with one value per design column."""
-    variance = r2 / (1 - r2)
-    if phi is not None:
-        # `Prior` stores numbers as floating point arrays.
-        start, stop = int(start), int(stop)
-        variance = variance * (phi[start] if stop - start == 1 else phi[start:stop])
-    return pm.Deterministic(name, sigma * pt.sqrt(variance), dims=dims)
